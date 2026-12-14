@@ -19,20 +19,25 @@ static void runTask(EcoLSTTaskData* job) {
 static void runCase(IEcoTaskScheduler1* scheduler, IEcoVBIOS1Video* video, uint8_t row,
                     EcoLSTTaskData jobs[2], const char_t* expected, bool_t expectOnTime) {
     IEcoTask1* tasks[2] = {0};
-    uint32_t finish[2] = {0};
+    uint32_t finishTicks[2] = {0};
     char_t trace[MAX_TICKS] = {0};
     uint32_t i = 0;
     bool_t passed = 1;
+    int16_t result = 0;
 
     ticks = 0;
     for (i = 0; i < 2; i++) {
-        if (scheduler->pVTbl->NewTask(scheduler, runTask, &jobs[i], 0, &tasks[i]) != 0 || tasks[i] == 0) {
+        result = scheduler->pVTbl->NewTask(scheduler, runTask, &jobs[i], 0, &tasks[i]);
+        if (result != 0 || tasks[i] == 0) {
             passed = 0;
             break;
         }
     }
     if (passed) {
-        passed = scheduler->pVTbl->Start(scheduler) == 0;
+        result = scheduler->pVTbl->Start(scheduler);
+        if (result != 0) {
+            passed = 0;
+        }
     }
 
     if (ticks != jobs[0].budgetTicks + jobs[1].budgetTicks) {
@@ -41,18 +46,18 @@ static void runCase(IEcoTaskScheduler1* scheduler, IEcoVBIOS1Video* video, uint8
     for (i = 0; i < ticks; i++) {
         if (order[i] == &jobs[0]) {
             trace[i] = 'A';
-            finish[0] = i + 1;
+            finishTicks[0] = i + 1;
         }
         else {
             trace[i] = 'B';
-            finish[1] = i + 1;
+            finishTicks[1] = i + 1;
         }
         if (passed && trace[i] != expected[i]) {
             passed = 0;
         }
     }
     for (i = 0; i < 2; i++) {
-        bool_t onTime = finish[i] <= jobs[i].deadlineTicks;
+        bool_t onTime = finishTicks[i] <= jobs[i].deadlineTicks;
         if (jobs[i].usedTicks != jobs[i].budgetTicks || onTime != expectOnTime) {
             passed = 0;
         }
@@ -61,8 +66,11 @@ static void runCase(IEcoTaskScheduler1* scheduler, IEcoVBIOS1Video* video, uint8
         }
     }
 
-    if (ticks > 0 && video->pVTbl->WriteString(video, 0, 0, 21, row, CHARACTER_ATTRIBUTE_FORE_COLOR_WHITTE, trace, ticks) != 0) {
-        passed = 0;
+    if (ticks > 0) {
+        result = video->pVTbl->WriteString(video, 0, 0, 21, row, CHARACTER_ATTRIBUTE_FORE_COLOR_WHITTE, trace, ticks);
+        if (result != 0) {
+            passed = 0;
+        }
     }
     if (passed) {
         video->pVTbl->WriteString(video, 0, 0, 30, row, CHARACTER_ATTRIBUTE_FORE_COLOR_LIGHT_GREEN, "PASS", 4);

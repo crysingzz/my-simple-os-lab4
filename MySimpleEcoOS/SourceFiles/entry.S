@@ -220,32 +220,38 @@ cpu0_exit_multicore_park:
 	cmp	w1, #4								// Wait for setting of third core ready
 	bne	.WaitCore3ACK						// Core3 not ready so read again
 
+.equ LOCAL_DEVICE_BLOCK, 0x0060000040000401
+.equ RAM_BLOCK_FLAGS, 0x405
+.equ PERIPHERAL_BLOCK, 0x006000003f000401
+.equ TCR_32BIT_VA, 0x00800020
+.equ MAIR_DEVICE_NORMAL_NC, 0x4400
+
     adrp x0, idmap_dir
     add x1, x0, #4096
     orr x2, x1, #3
-    ldr x3, =0x0060000040000401
+    ldr x3, =LOCAL_DEVICE_BLOCK
     stp x2, x3, [x0]
     stp xzr, xzr, [x0, #16]
-    mov x2, #0x405
+    mov x2, #RAM_BLOCK_FLAGS
     mov x3, #512
 .Lfill_boot:
     cmp x3, #8
     b.ne .Lstore_boot
-    ldr x2, =0x006000003f000401
+    ldr x2, =PERIPHERAL_BLOCK
 .Lstore_boot:
     str x2, [x1], #8
     add x2, x2, #0x200000
     subs x3, x3, #1
     b.ne .Lfill_boot
     msr ttbr0_el1, x0
-    ldr x0, =0x00800020
+    ldr x0, =TCR_32BIT_VA
     msr tcr_el1, x0
-    mov x0, #0x4400
+    mov x0, #MAIR_DEVICE_NORMAL_NC
     msr mair_el1, x0
-	dsb sy
-	tlbi vmalle1
-	dsb sy
-	isb
+    dsb sy
+    tlbi vmalle1
+    dsb sy
+    isb
     mrs x0, sctlr_el1
     orr x0, x0, #1
     msr sctlr_el1, x0

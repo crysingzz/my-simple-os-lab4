@@ -50,13 +50,15 @@ typedef char EcoTaskFrameSizeCheck[sizeof(EcoTaskFrame) == 800 ? 1 : -1];
 
 #define CORE0_TIMER_CONTROL (*(volatile uint32_t*)0x40000040UL)
 #define CNTPNSIRQ 1
+#define CNTP_CTL_ENABLE 1UL
+#define TASK_INITIAL_SPSR 0x345
 
 typedef void (*TimerIrq)(void);
 extern TimerIrq setTimerIrqAddress(TimerIrq handler);
 extern TimerIrq volatile RPi_TimerIrqAddr;
 
 static void taskReturned(void) {
-    g_xCEcoTaskScheduler1Lab_C761620F.m_pCurrentTask->remainingTicks = 1;
+    g_xCEcoTaskScheduler1Lab_C761620F.m_pCurrentTask->remainingTicks = 0;
     while (1) {
         __asm__ volatile ("wfi");
     }
@@ -84,7 +86,7 @@ static void taskReturned(void) {
 
    // g_xCEcoTaskScheduler1Lab_C761620F.m_pIArmTimer->pVTbl->Reset(g_xCEcoTaskScheduler1Lab_C761620F.m_pIArmTimer);
      */
-    CEcoTask1Lab_C761620F* best = 0;
+    CEcoTask1Lab_C761620F* bestTask = 0;
     int64_t minSlack = 0;
     uint32_t i = 0;
     for (i = 0; i < MAX_STATIC_TASK_COUNT; i++) {
@@ -94,13 +96,13 @@ static void taskReturned(void) {
             continue;
         }
         slack = (int64_t)task->data->deadlineTicks - pCMe->m_nowTicks - task->remainingTicks;
-        if (best == 0 || slack < minSlack ||
-            (slack == minSlack && task->registrationOrder < best->registrationOrder)) {
-            best = task;
+        if (bestTask == 0 || slack < minSlack ||
+            (slack == minSlack && task->registrationOrder < bestTask->registrationOrder)) {
+            bestTask = task;
             minSlack = slack;
         }
     }
-    pCMe->m_pCurrentTask = best;
+    pCMe->m_pCurrentTask = bestTask;
 }
 
 /*
@@ -148,11 +150,13 @@ void CEcoTaskScheduler1Lab_C761620F_TimerHandler(void) {
      */
     if (current == 0) {
         pCMe->m_pKernelSp = g_pxCurrentTCB_C761620F;
-        __asm__ volatile ("mrs %0, cntpct_el0" : "=r"(pCMe->m_nextTick));
+        __asm__ volatile ("mrs %0, cntpct_el0" : "=r"(pCMe->m_nextCompare));
     }
     else {
         current->m_sp = (byte_t*)g_pxCurrentTCB_C761620F;
-        current->remainingTicks--;
+        if (current->remainingTicks > 0) {
+            current->remainingTicks--;
+        }
         current->data->usedTicks++;
         pCMe->m_nowTicks++;
     }
@@ -189,13 +193,17 @@ void CEcoTaskScheduler1Lab_C761620F_TimerHandler(void) {
      */
     
     if (pCMe->m_pCurrentTask == 0) {
-        __asm__ volatile ("msr cntp_ctl_el0, xzr; isb" ::: "memory");
+        __asm__ volatile (
+            "msr cntp_ctl_el0, xzr\n"
+            "isb" ::: "memory");
         g_pxCurrentTCB_C761620F = pCMe->m_pKernelSp;
         return;
     }
     g_pxCurrentTCB_C761620F = (uint64_t*)pCMe->m_pCurrentTask->m_sp;
-    pCMe->m_nextTick += pCMe->m_period;
-    __asm__ volatile ("msr cntp_cval_el0, %0; isb" :: "r"(pCMe->m_nextTick) : "memory");
+    pCMe->m_nextCompare += pCMe->m_timerPeriod;
+    __asm__ volatile (
+        "msr cntp_cval_el0, %0\n"
+        "isb" :: "r"(pCMe->m_nextCompare) : "memory");
 }
 
 
@@ -358,7 +366,7 @@ static int16_t ECOCALLMETHOD CEcoTaskScheduler1Lab_C761620F_InitWith(/*in*/ IEco
 static int16_t ECOCALLMETHOD CEcoTaskScheduler1Lab_C761620F_NewTask(/*in*/ IEcoTaskScheduler1Ptr_t me, /*in*/ voidptr_t address, /*in*/ voidptr_t data, /*in*/ uint32_t stackSize, /* out */ IEcoTask1** ppITask) {
     CEcoTaskScheduler1Lab_C761620F* pCMe = (CEcoTaskScheduler1Lab_C761620F*)me;
     int32_t indx = 0;
-    int32_t reg = sizeof(EcoTaskFrame) / sizeof(uint64_t);
+    uint32_t frameWords = sizeof(EcoTaskFrame) / sizeof(uint64_t);
     uint64_t* pxTopOfStack = 0;
     EcoLSTTaskData* params = data;
 
@@ -367,9 +375,13 @@ static int16_t ECOCALLMETHOD CEcoTaskScheduler1Lab_C761620F_NewTask(/*in*/ IEcoT
         return -1;
     }
     *ppITask = 0;
-    if (me == 0 || pCMe->m_pTaskList == 0 || address == 0 || params == 0 ||
-        params->budgetTicks == 0 || pCMe->m_pCurrentTask != 0 ||
-        stackSize > TASK_STACK_WORDS * sizeof(uint64_t) - sizeof(EcoTaskFrame)) {
+    if (me == 0 || pCMe->m_pTaskList == 0 || pCMe->m_pCurrentTask != 0) {
+        return -1;
+    }
+    if (address == 0 || params == 0 || params->budgetTicks == 0) {
+        return -1;
+    }
+    if (stackSize > TASK_STACK_WORDS * sizeof(uint64_t) - sizeof(EcoTaskFrame)) {
         return -1;
     }
 
@@ -381,22 +393,23 @@ static int16_t ECOCALLMETHOD CEcoTaskScheduler1Lab_C761620F_NewTask(/*in*/ IEcoT
             task->pfunc = address;
             task->m_cRef = 1;
             pxTopOfStack = &g_xCEcoStackTask1List_C761620F[(indx + 1) * TASK_STACK_WORDS];
-            while (reg > 0) {
+            while (frameWords > 0) {
                 pxTopOfStack--;
                 *pxTopOfStack = 0;
-                reg--;
+                frameWords--;
             }
             frame = (EcoTaskFrame*)pxTopOfStack;
             frame->x0 = (uint64_t)params;
             frame->elr = (uint64_t)address;
-            frame->spsr = 0x345;
+            frame->spsr = TASK_INITIAL_SPSR;
             frame->lr = (uint64_t)taskReturned;
             task->m_sp = (byte_t*)frame;
             task->m_pVTblITask = &g_x81A466F4C27540B1B33D0661E5470F1BVTbl_C761620F;
             params->usedTicks = 0;
             task->data = params;
             task->remainingTicks = params->budgetTicks;
-            task->registrationOrder = g_indx++;
+            task->registrationOrder = g_indx;
+            g_indx++;
             *ppITask = (IEcoTask1*)task;
             return 0;
             break;
@@ -530,11 +543,12 @@ static int16_t ECOCALLMETHOD CEcoTaskScheduler1Lab_C761620F_UnRegisterInterrupt(
  */
 static int16_t ECOCALLMETHOD CEcoTaskScheduler1Lab_C761620F_Start(/*in*/ IEcoTaskScheduler1Ptr_t me) {
     CEcoTaskScheduler1Lab_C761620F* pCMe = (CEcoTaskScheduler1Lab_C761620F*)me;
-    uint64_t frequency = 0;
+    uint64_t frequencyHz = 0;
+    uint32_t intervalUs = 0;
     uint64_t savedMask = 0;
-    uint64_t control = 0;
-    uint64_t compare = 0;
-    uint32_t routing = 0;
+    uint64_t savedControl = 0;
+    uint64_t savedCompare = 0;
+    uint32_t savedRouting = 0;
     int16_t result = -1;
 
     /* Проверка указателей */
@@ -544,32 +558,47 @@ static int16_t ECOCALLMETHOD CEcoTaskScheduler1Lab_C761620F_Start(/*in*/ IEcoTas
 
     /* Запускаем таймер */
     /* pCMe->m_pIArmTimer->pVTbl->Start(pCMe->m_pIArmTimer); */
-    __asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(frequency));
-    __asm__ volatile ("mrs %0, cntp_ctl_el0" : "=r"(control));
-    pCMe->m_period = frequency * pCMe->m_pIArmTimer->pVTbl->get_Interval(pCMe->m_pIArmTimer) / 1000000u;
-    if (pCMe->m_period == 0 || (control & 1) != 0) {
+    __asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(frequencyHz));
+    __asm__ volatile ("mrs %0, cntp_ctl_el0" : "=r"(savedControl));
+    intervalUs = pCMe->m_pIArmTimer->pVTbl->get_Interval(pCMe->m_pIArmTimer);
+    pCMe->m_timerPeriod = frequencyHz * intervalUs / 1000000u;
+    if (pCMe->m_timerPeriod == 0 || (savedControl & CNTP_CTL_ENABLE) != 0) {
         return -1;
     }
-    __asm__ volatile ("mrs %0, daif; msr daifset, #2" : "=r"(savedMask) :: "memory");
+
+    __asm__ volatile (
+        "mrs %0, daif\n"
+        "msr daifset, #2" : "=r"(savedMask) :: "memory");
     /* Установка обработчика прерывания программируемого таймера */
-    if (me->pVTbl->RegisterInterrupt(me, CNTPNSIRQ, CEcoTaskScheduler1Lab_C761620F_TimerHandler, 0) != 0) {
+    result = me->pVTbl->RegisterInterrupt(me, CNTPNSIRQ, CEcoTaskScheduler1Lab_C761620F_TimerHandler, 0);
+    if (result != 0) {
         __asm__ volatile ("msr daif, %0" :: "r"(savedMask) : "memory");
         return -1;
     }
-    __asm__ volatile ("mrs %0, cntp_cval_el0" : "=r"(compare));
-    routing = CORE0_TIMER_CONTROL;
+    __asm__ volatile ("mrs %0, cntp_cval_el0" : "=r"(savedCompare));
+    savedRouting = CORE0_TIMER_CONTROL;
     CORE0_TIMER_CONTROL = 1u << CNTPNSIRQ;
     pCMe->m_pKernelSp = 0;
     pCMe->m_nowTicks = 0;
 
     /* Передаем управление задаче */
-    __asm__ volatile ("dsb sy; msr cntp_tval_el0, xzr; msr cntp_ctl_el0, %0; isb; msr daifclr, #2"
-                  :: "r"(1UL) : "memory");
+    __asm__ volatile (
+        "dsb sy\n"
+        "msr cntp_tval_el0, xzr\n"
+        "msr cntp_ctl_el0, %0\n"
+        "isb\n"
+        "msr daifclr, #2"
+        :: "r"(CNTP_CTL_ENABLE) : "memory");
     while (pCMe->m_pKernelSp == 0) {
     }
-    __asm__ volatile ("msr daifset, #2; msr cntp_cval_el0, %0; msr cntp_ctl_el0, %1; isb"
-                  :: "r"(compare), "r"(control) : "memory");
-    CORE0_TIMER_CONTROL = routing;
+
+    __asm__ volatile (
+        "msr daifset, #2\n"
+        "msr cntp_cval_el0, %0\n"
+        "msr cntp_ctl_el0, %1\n"
+        "isb"
+        :: "r"(savedCompare), "r"(savedControl) : "memory");
+    CORE0_TIMER_CONTROL = savedRouting;
     result = me->pVTbl->UnRegisterInterrupt(me, CNTPNSIRQ);
     __asm__ volatile ("msr daif, %0" :: "r"(savedMask) : "memory");
     return result;

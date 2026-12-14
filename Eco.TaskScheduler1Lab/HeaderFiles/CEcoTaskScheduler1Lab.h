@@ -49,8 +49,8 @@ typedef struct CEcoTaskScheduler1Lab_C761620F {
     CEcoTask1Lab_C761620F* m_pCurrentTask;
     uint64_t* volatile m_pKernelSp;
     int64_t m_nowTicks;
-    uint64_t m_period;
-    uint64_t m_nextTick;
+    uint64_t m_timerPeriod;
+    uint64_t m_nextCompare;
 
 } CEcoTaskScheduler1Lab_C761620F, *CEcoTaskScheduler1Lab_C761620FPtr;
 
